@@ -59,6 +59,7 @@ export default function BookingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [honeypot, setHoneypot] = useState("");
 
   const dayLabels = useMemo(() => getDayLabels(), []);
 
@@ -83,6 +84,9 @@ export default function BookingPage() {
 
   // Submit booking request
   const handleSubmit = async () => {
+    // Honeypot — bots fill this hidden field, humans never see it
+    if (honeypot) return;
+
     if (!selectedService) {
       setError("Please select a service.");
       return;
@@ -95,6 +99,14 @@ export default function BookingPage() {
       setError("Please enter your phone number.");
       return;
     }
+
+    // Phone validation — allow Irish (08x, +353) and UK (+44) mobile/landline formats
+    const digits = customerPhone.replace(/[\s\-()]+/g, "");
+    if (!/^(\+?353|0)[1-9]\d{7,8}$/.test(digits) && !/^\+?44\d{10,11}$/.test(digits)) {
+      setError("Please enter a valid Irish or UK phone number.");
+      return;
+    }
+
     if (!selectedDay) {
       setError("Please select a day.");
       return;
@@ -104,6 +116,24 @@ export default function BookingPage() {
       return;
     }
     if (!business) return;
+
+    // Rate limiting — max 3 submissions per 10 minutes
+    const now = Date.now();
+    const WINDOW_MS = 10 * 60 * 1000;
+    const MAX_SUBMISSIONS = 3;
+    const storageKey = "nru_submit_ts";
+    try {
+      const prev: number[] = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      const recent = prev.filter((t) => now - t < WINDOW_MS);
+      if (recent.length >= MAX_SUBMISSIONS) {
+        setError("Too many requests. Please wait a few minutes and try again.");
+        return;
+      }
+      recent.push(now);
+      localStorage.setItem(storageKey, JSON.stringify(recent));
+    } catch {
+      // localStorage unavailable — allow submission
+    }
 
     setSubmitting(true);
     setError(null);
@@ -342,6 +372,17 @@ export default function BookingPage() {
                 {error}
               </div>
             )}
+
+            {/* Honeypot — hidden from real users, bots auto-fill it */}
+            <div aria-hidden="true" style={{ position: "absolute", left: "-9999px" }}>
+              <input
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+              />
+            </div>
 
             <input
               type="text"
