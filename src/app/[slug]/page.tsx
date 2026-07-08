@@ -138,25 +138,32 @@ export default function BookingPage() {
     setSubmitting(true);
     setError(null);
 
-    const { error: insertError } = await supabase
-      .from("booking_requests")
-      .insert({
-        business_id: business.id,
-        customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
-        service_name: selectedService.name,
-        service_price: selectedService.price,
-        preferred_day: selectedDay,
-        preferred_time: selectedTime,
-        note: note.trim() || null,
+    try {
+      const res = await fetch("/api/book", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          business_id: business.id,
+          customer_name: customerName.trim(),
+          customer_phone: customerPhone.trim(),
+          service_name: selectedService.name,
+          service_price: selectedService.price,
+          preferred_day: selectedDay,
+          preferred_time: selectedTime,
+          note: note.trim() || null,
+        }),
       });
 
-    setSubmitting(false);
+      setSubmitting(false);
 
-    if (insertError) {
-      setError("Something went wrong. Please try again.");
-    } else {
-      setSubmitted(true);
+      if (!res.ok) {
+        setError("Something went wrong. Please try again.");
+      } else {
+        setSubmitted(true);
+      }
+    } catch {
+      setSubmitting(false);
+      setError("Network error. Please check your connection and try again.");
     }
   };
 
