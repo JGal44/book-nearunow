@@ -1,9 +1,15 @@
 // POST /api/book — server-side booking request handler.
-// Inserts the booking request into Supabase, then notifies the business.
+//
+// Uses the submit_website_booking RPC via the service-role Supabase client.
+// The RPC enforces rate limiting (3/day, 60s gap, no duplicate pending) using
+// a caller ID derived from the request IP. The raw IP is hashed with a salt
+// in Node before reaching the database — no raw IPs are stored.
+//
 // Email notification is fire-and-forget — if it fails, the request is still saved.
 
+import { createHash } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import { getSupabaseServer } from '@/lib/supabase-server';
 import { notifyBusiness } from '@/lib/email';
 
 interface BookingPayload {
@@ -21,33 +27,46 @@ export async function POST(req: NextRequest) {
   try {
     const body: BookingPayload = await req.json();
 
-    // Validate required fields
+    // Validate required fields.
     if (!body.business_id || !body.customer_name?.trim() || !body.customer_phone?.trim() ||
         !body.service_name?.trim() || !body.preferred_day || !body.preferred_time) {
       return NextResponse.json({ error: 'Missing required fields.' }, { status: 400 });
     }
 
-    // Insert the booking request (anon key — public insert via RLS).
-    const { error: insertError } = await supabase
-      .from('booking_requests')
-      .insert({
-        business_id: body.business_id,
-        customer_name: body.customer_name.trim(),
-        customer_phone: body.customer_phone.trim(),
-        service_name: body.service_name.trim(),
-        service_price: body.service_price || null,
-        preferred_day: body.preferred_day,
-        preferred_time: body.preferred_time,
-        note: body.note?.trim() || null,
-      });
+    // Derive a caller ID from the request IP + server-side salt.
+    // The raw IP is never stored — only the salted hash reaches the database.
+    const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+             || req.headers.get('x-real-ip')
+             || 'unknown';
+    const salt = process.env.RATE_LIMIT_SALT || '';
+    const callerId = createHash('sha256').update(ip + salt).digest('hex');
 
-    if (insertError) {
-      console.error('[book] Insert failed:', insertError.message);
+    // Call the secure RPC via the service-role client.
+    // The RPC enforces rate limits, validates inputs, and hashes the caller ID
+    // server-side before storing.
+    const { error: rpcError } = await getSupabaseServer().rpc('submit_website_booking', {
+      p_business_id: body.business_id,
+      p_customer_name: body.customer_name.trim(),
+      p_customer_phone: body.customer_phone.trim(),
+      p_service_name: body.service_name.trim(),
+      p_caller_id: callerId,
+      p_service_price: body.service_price || null,
+      p_preferred_day: body.preferred_day,
+      p_preferred_time: body.preferred_time,
+      p_note: body.note?.trim() || null,
+    });
+
+    if (rpcError) {
+      const msg = rpcError.message || '';
+      // Surface rate-limit messages to the user; hide internal errors.
+      if (msg.includes('RATE_LIMIT') || msg.includes('TOO_FAST') || msg.includes('DUPLICATE')) {
+        return NextResponse.json({ error: msg.split(': ').slice(1).join(': ') }, { status: 429 });
+      }
+      console.error('[book] RPC failed:', msg);
       return NextResponse.json({ error: 'Could not save your request.' }, { status: 500 });
     }
 
     // Notify the business — fire-and-forget, never blocks the response.
-    // If this fails, the request is still saved and the customer sees success.
     notifyBusiness({
       businessId: body.business_id,
       customerName: body.customer_name.trim(),
